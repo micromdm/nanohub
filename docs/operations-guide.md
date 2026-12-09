@@ -111,7 +111,7 @@ Enable an always-on management properties declaration for every enrollment conta
 
 * URL to send requests to [NANOHUB_WEBHOOK_URL]
 
-NanoMDM supports a MicroMDM-compatible [webhook callback](https://github.com/micromdm/micromdm/blob/main/docs/user-guide/api-and-webhooks.md) option. This switch turns on the webhook and specifies the target URL.
+NanoMDM supports a MicroMDM-compatible [webhook callback](https://github.com/micromdm/micromdm/blob/main/docs/user-guide/api-and-webhooks.md) option. This switch turns on the webhook and specifies the target URL. Each webhook event includes the HTTP request's trace ID as its `event_id`.
 
 ### -auth-proxy-url string
 

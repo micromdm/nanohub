@@ -157,7 +157,10 @@ func main() {
 	}
 
 	if *flWebhookURL != "" {
-		hubOpts = append(hubOpts, nanohub.WithWebhook(*flWebhookURL))
+		hubOpts = append(hubOpts,
+			nanohub.WithWebhook(*flWebhookURL),
+			nanohub.WithWebhookOption(webhook.WithEventID(trace.GetTraceID)),
+		)
 
 		if *flWHHMACKey != "" {
 			hubOpts = append(hubOpts, nanohub.WithWebhookOption(webhook.WithHMACSecret([]byte(*flWHHMACKey))))
