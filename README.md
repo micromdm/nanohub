@@ -9,8 +9,15 @@ NanoHUB adapts and unifies NanoMDM, NanoCMD, and KMFDDM into a single MDM server
 - [Go Reference](https://pkg.go.dev/github.com/micromdm/nanohub)  
 Go package documentation for using NanoHUB as a library.
 
+- [Quickstart](docs/quickstart.md)  
+A quick guide to get the NanoHUB reference server up and running.
+
 - [Operations Guide](docs/operations-guide.md)  
 A brief overview of configuring and running the NanoHUB reference server.
+
+## APIs
+
+The NanoHUB reference server includes the APIs of its NanoMDM, NanoCMD, and KMFDDM components, but at different URL paths than when those components run standalone: each component's `/v1` API is mounted under `/api/v1/nanomdm`, `/api/v1/nanocmd`, and `/api/v1/ddm`, and all of them authenticate with the `nanohub` username. See [Component APIs](docs/operations-guide.md#component-apis) in the Operations Guide for details.
 
 ## Getting the latest version
 
