@@ -98,7 +98,7 @@ func NewStore(storage, dsn, options string, logger log.Logger) (mdmstorage.AllSt
 		}
 		mdmStore, err := mdmmysql.New(
 			mdmmysql.WithDSN(dsn),
-			mdmmysql.WithLogger(logger.With("storgae", storage)),
+			mdmmysql.WithLogger(logger.With("storage", storage)),
 		)
 		if err != nil {
 			return nil, nil, nil, err

@@ -169,10 +169,6 @@ func main() {
 	}
 
 	if *flWorkSec > 0 {
-		hubOpts = append(hubOpts, nanohub.WithWFWorkerDuration(time.Second*time.Duration(*flWorkSec)))
-	}
-
-	if *flWorkSec > 0 {
 		hubOpts = append(hubOpts, []nanohub.Option{
 			nanohub.WithWFWorker(cmdstore),
 			nanohub.WithWFWorkerDuration(time.Second * time.Duration(*flWorkSec)),
