@@ -2,13 +2,13 @@
 package ddmadapter
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jessepeterson/kmfddm/ddm"
-	"github.com/jessepeterson/kmfddm/jsonpath"
+	ddmstatus "github.com/jessepeterson/kmfddm/ddm/status"
 	"github.com/jessepeterson/kmfddm/logkeys"
 	"github.com/jessepeterson/kmfddm/storage"
 	"github.com/micromdm/nanolib/log"
@@ -20,36 +20,6 @@ import (
 // is in the DeclarativeManagement check-in message.
 var ErrUnknownDMEndpoint = errors.New("unknown DM endpoint in check-in")
 
-type ctxMux struct{}
-type ctxStatusReport struct{}
-
-// ContextStatusReport retrieves status report from ctx and returns it.
-// If no status report is present in ctx then a new one will be returned
-// using raw with out.
-func ContextStatusReport(ctx context.Context, raw []byte) (out context.Context, status *ddm.StatusReport) {
-	status, ok := ctx.Value(ctxStatusReport{}).(*ddm.StatusReport)
-	if !ok || status == nil {
-		status = &ddm.StatusReport{Raw: raw}
-		out = context.WithValue(ctx, ctxStatusReport{}, status)
-	} else {
-		out = ctx
-	}
-	return
-}
-
-// ContextJSONMux retreives the [jsonpath.PathMux] from ctx and returns it.
-// If no mux is present in ctx then a new one will be returned with out.
-func ContextJSONMux(ctx context.Context) (out context.Context, mux *jsonpath.PathMux) {
-	mux, ok := ctx.Value(ctxMux{}).(*jsonpath.PathMux)
-	if !ok || mux == nil {
-		mux = jsonpath.NewPathMux()
-		out = context.WithValue(ctx, ctxMux{}, mux)
-	} else {
-		out = ctx
-	}
-	return
-}
-
 // StatusIDFns generate IDs for status reports.
 type StatusIDFn func(*mdm.Request, *ddm.StatusReport) (string, error)
 
@@ -57,7 +27,7 @@ type StatusIDFn func(*mdm.Request, *ddm.StatusReport) (string, error)
 type DMAdapter struct {
 	logger           log.Logger
 	declarationStore storage.EnrollmentDeclarationStorage
-	statusStore      storage.StatusStorer
+	statusHandlers   []ddm.StatusHandler
 	statusIDFn       StatusIDFn
 }
 
@@ -84,10 +54,18 @@ func WithStatusIDFn(f StatusIDFn) Option {
 	}
 }
 
-// WithStatusStore configures storage for the built-in status storage.
-func WithStatusStore(s storage.StatusStorer) Option {
+// WithStatusHandler adds h to the handlers that receive status reports.
+// May be specified multiple times. Handlers are run in the order they
+// were added; the first handler to return an error stops the rest.
+// If no handlers are added status reports are not parsed.
+//
+// To store status reports use [storage.NewStatusStoreHandler].
+func WithStatusHandler(h ddm.StatusHandler) Option {
 	return func(dma *DMAdapter) error {
-		dma.statusStore = s
+		if h == nil {
+			return errors.New("nil status handler")
+		}
+		dma.statusHandlers = append(dma.statusHandlers, h)
 		return nil
 	}
 }
@@ -112,64 +90,49 @@ func New(declarationStore storage.EnrollmentDeclarationStorage, opts ...Option) 
 	return a, nil
 }
 
-// handleStatus handles DM status updates from the client.
+// handleStatus handles DM status reports from the client.
+// It parses the report and dispatches it to the status handlers.
 func (dma *DMAdapter) handleStatus(r *mdm.Request, msg *mdm.DeclarativeManagement) error {
-	// get our mux from the context (or make a new one)
-	ctx, mux := ContextJSONMux(r.Context())
+	logger := ctxlog.Logger(r.Context(), dma.logger)
 
-	// get the status report from the context (or make a new one)
-	ctx, status := ContextStatusReport(ctx, msg.Data)
-
-	// register the default handlers
-	ddm.RegisterStatusHandlers(mux, status)
-
-	unhandled, err := ddm.ParseStatusUsingMux(status.Raw, mux)
-	if err != nil {
-		return fmt.Errorf("parsing status: %w", err)
+	if len(dma.statusHandlers) < 1 {
+		logger.Debug(logkeys.Message, "no status handlers")
+		return nil
 	}
 
-	logger := ctxlog.Logger(ctx, dma.logger)
+	status := &ddm.StatusReport{
+		Raw:    msg.Data,
+		Status: new(ddmstatus.StatusReport),
+	}
 
-	for _, path := range unhandled {
-		// log the unhandled status paths
-		// these are the root paths the jsonpath muxer did not handle.
-		logger.Debug(
-			logkeys.Message, "unhandled status path",
-			"path", path,
-		)
+	// note that a JSON type mismatch anywhere fails the whole report.
+	if err := json.Unmarshal(status.Raw, status.Status); err != nil {
+		return fmt.Errorf("parsing status: %w", err)
 	}
 
 	if dma.statusIDFn != nil {
 		// if we have a status ID generator, run it to get the string ID
 		// for logging and storage keys
+		var err error
 		status.ID, err = dma.statusIDFn(r, status)
-		logger = logger.With("status_id", status.ID)
 		if err != nil {
-			logger.Info("msg", "generate status id", "err", err)
+			logger.Info(logkeys.Message, "generate status id", logkeys.Error, err)
 		}
 	}
 
-	// status report logging (post-parse)
 	logger = logger.With(
-		logkeys.DeclarationCount, len(status.Declarations),
-		logkeys.ErrorCount, len(status.Errors),
-		logkeys.ValueCount, len(status.Values),
+		logkeys.StatusID, status.ID,
+		logkeys.FullReport, status.IsFullReport(),
 	)
 
-	if dma.statusStore == nil {
-		// skip storing the report entirely.
-		// this still allows for any custom parsers to run.
-		return nil
+	for i, h := range dma.statusHandlers {
+		if err := h.HandleStatusReport(r.Context(), r.ID, status); err != nil {
+			logger.Info(logkeys.Message, fmt.Sprintf("handling status report %d", i), logkeys.Error, err)
+			return fmt.Errorf("handling status: %w", err)
+		}
 	}
 
-	err = dma.statusStore.StoreDeclarationStatus(ctx, r.ID, status)
-	if err != nil {
-		// log the error with our additional context
-		logger.Info("msg", "storing status", "err", err)
-		return fmt.Errorf("storing status: %w", err)
-	}
-
-	logger.Debug("msg", "stored status")
+	logger.Debug(logkeys.Message, "handled status report")
 	return nil
 }
 

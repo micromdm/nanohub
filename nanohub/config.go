@@ -9,6 +9,7 @@ import (
 	"github.com/micromdm/nanohub/cmdservice"
 	"github.com/micromdm/nanohub/ddmadapter"
 
+	"github.com/jessepeterson/kmfddm/ddm"
 	ddmstorage "github.com/jessepeterson/kmfddm/storage"
 	"github.com/jessepeterson/kmfddm/storage/shard"
 	"github.com/micromdm/nanocmd/engine"
@@ -78,10 +79,12 @@ type config struct {
 	intsPEM   []byte
 	keyUsages []x509.ExtKeyUsage
 
-	dmStore   DMStore
-	dmDStores []ddmstorage.EnrollmentDeclarationDataStorage
-	dmOpts    []ddmadapter.Option
-	dmRmSets  bool
+	dmStore          DMStore
+	dmDStores        []ddmstorage.EnrollmentDeclarationDataStorage
+	dmStatusStore    ddmstorage.StatusStorer
+	dmStatusIDFn     ddmadapter.StatusIDFn
+	dmStatusHandlers []ddm.StatusHandler
+	dmRmSets         bool
 
 	cmdStore       cmdstorage.Storage
 	cmdWorkerStore cmdstorage.WorkerStorage
@@ -355,13 +358,41 @@ func WithDM(store DMStore) Option {
 }
 
 // WithDMStatusStore enables storing Declarative Management status reports
-// using store and status ID generator function fn.
-func WithDMStatusStore(store ddmstorage.StatusStorer, fn ddmadapter.StatusIDFn) Option {
+// using store. The store handler runs before any handlers configured
+// with [WithDMStatusHandler].
+// See [WithDMStatusIDFn] to assign IDs to stored status reports.
+func WithDMStatusStore(store ddmstorage.StatusStorer) Option {
 	return func(c *config) error {
-		c.dmOpts = append(c.dmOpts,
-			ddmadapter.WithStatusStore(store),
-			ddmadapter.WithStatusIDFn(fn),
-		)
+		if store == nil {
+			return errors.New("nil status store")
+		}
+		c.dmStatusStore = store
+		return nil
+	}
+}
+
+// WithDMStatusIDFn sets fn to generate Declarative Management status report IDs.
+// By default status reports are not assigned an ID.
+func WithDMStatusIDFn(fn ddmadapter.StatusIDFn) Option {
+	return func(c *config) error {
+		if fn == nil {
+			return errors.New("nil status ID function")
+		}
+		c.dmStatusIDFn = fn
+		return nil
+	}
+}
+
+// WithDMStatusHandler adds h as a Declarative Management status report handler.
+// May be specified multiple times. Handlers run in the order they are
+// added and after the store handler (see [WithDMStatusStore]), if any.
+// The first handler to return an error stops any remaining handlers.
+func WithDMStatusHandler(h ddm.StatusHandler) Option {
+	return func(c *config) error {
+		if h == nil {
+			return errors.New("nil status handler")
+		}
+		c.dmStatusHandlers = append(c.dmStatusHandlers, h)
 		return nil
 	}
 }
@@ -455,4 +486,27 @@ func WithWFWorkerRePushDuration(d time.Duration) Option {
 		c.cmdWorkerOpts = append(c.cmdWorkerOpts, engine.WithWorkerRePushDuration(d))
 		return nil
 	}
+}
+
+// dmAdapterOpts assembles the DM adapter options from c.
+func (c *config) dmAdapterOpts() []ddmadapter.Option {
+	opts := []ddmadapter.Option{
+		ddmadapter.WithLogger(c.logger.With("service", "dm")),
+	}
+
+	if c.dmStatusIDFn != nil {
+		opts = append(opts, ddmadapter.WithStatusIDFn(c.dmStatusIDFn))
+	}
+
+	// the store handler (if any) runs first, then any custom handlers.
+	if c.dmStatusStore != nil {
+		opts = append(opts, ddmadapter.WithStatusHandler(
+			ddmstorage.NewStatusStoreHandler(c.dmStatusStore, c.logger.With("service", "dm-status")),
+		))
+	}
+	for _, h := range c.dmStatusHandlers {
+		opts = append(opts, ddmadapter.WithStatusHandler(h))
+	}
+
+	return opts
 }

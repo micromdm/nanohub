@@ -142,9 +142,7 @@ func New(store Store, opts ...Option) (*NanoHUB, error) {
 			)
 		}
 
-		dmAdapter, err := ddmadapter.New(dmStore, append(config.dmOpts,
-			ddmadapter.WithLogger(config.logger.With("service", "dm")),
-		)...)
+		dmAdapter, err := ddmadapter.New(dmStore, config.dmAdapterOpts()...)
 		if err != nil {
 			return nil, fmt.Errorf("creating DM adapter: %w", err)
 		}
