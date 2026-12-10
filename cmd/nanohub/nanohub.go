@@ -118,7 +118,8 @@ func main() {
 	if dmStore != nil {
 		hubOpts = append(hubOpts,
 			nanohub.WithDM(dmStore),
-			nanohub.WithDMStatusStore(dmStore, getStatusID),
+			nanohub.WithDMStatusStore(dmStore),
+			nanohub.WithDMStatusIDFn(getStatusID),
 		)
 		if *flDMShard {
 			hubOpts = append(hubOpts, nanohub.WithDMShard(nil))
