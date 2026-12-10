@@ -93,13 +93,15 @@ func NewStore(storage, dsn, options string, logger log.Logger) (mdmstorage.AllSt
 		cmdstore := cmdfile.New(filepath.Join(dsn, "cmd"))
 		return mdmstore, dmstore, cmdstore, nil
 	case "mysql":
-		if options != "" {
-			return nil, nil, nil, ErrOptionsNotSupported
+		mdmOpts, err := mysqlMDMOptions(options, logger)
+		if err != nil {
+			return nil, nil, nil, err
 		}
-		mdmStore, err := mdmmysql.New(
+		mdmOpts = append([]mdmmysql.Option{
 			mdmmysql.WithDSN(dsn),
 			mdmmysql.WithLogger(logger.With("storage", storage)),
-		)
+		}, mdmOpts...)
+		mdmStore, err := mdmmysql.New(mdmOpts...)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -120,6 +122,46 @@ func NewStore(storage, dsn, options string, logger log.Logger) (mdmstorage.AllSt
 	default:
 		return nil, nil, nil, fmt.Errorf("unknown storage type: %s", storage)
 	}
+}
+
+// mysqlMDMOptions parses the storage options for the mysql backend
+// and returns the matching NanoMDM MySQL storage options.
+//
+// Option names are shared across the NanoMDM, KMFDDM, and NanoCMD
+// storage backends, so they are named for NanoHUB as a whole rather
+// than reusing the shorter names of the individual projects.
+func mysqlMDMOptions(options string, logger log.Logger) ([]mdmmysql.Option, error) {
+	if options == "" {
+		return nil, nil
+	}
+	var opts []mdmmysql.Option
+	for k, v := range splitOptions(options) {
+		switch k {
+		case "delete_completed_commands":
+			switch v {
+			case "1":
+				opts = append(opts, mdmmysql.WithDeleteCommands())
+				logger.Debug("msg", "deleting completed commands")
+			case "0":
+			default:
+				return nil, fmt.Errorf("invalid value for %s option: %q", k, v)
+			}
+		default:
+			return nil, fmt.Errorf("invalid option: %q", k)
+		}
+	}
+	return opts, nil
+}
+
+// splitOptions splits a comma-separated list of key=value options.
+// Adapted from NanoMDM's CLI.
+func splitOptions(s string) map[string]string {
+	out := make(map[string]string)
+	for _, opt := range strings.Split(s, ",") {
+		k, v, _ := strings.Cut(opt, "=")
+		out[k] = v
+	}
+	return out
 }
 
 type subsystemStorage struct {
