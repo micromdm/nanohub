@@ -75,7 +75,7 @@ Specifies the listen address (interface & port number) for the server to listen 
 * -storage-options string
   * storage backend options [NANOHUB_STORAGE_OPTIONS]
 
-The `-storage`, `-storage-dsn`, and `-storage-options` flags together configure the storage backend. `-storage` specifies the name of backend type while `-storage-dsn` specifies the backend data source name (e.g. the connection string). The `-storage-options` flag is reserved for backend options, however none of the storage backends currently support options and specifying any is an error. If no `-storage` backend is specified then `file` is used as a default.
+The `-storage`, `-storage-dsn`, and `-storage-options` flags together configure the storage backend. `-storage` specifies the name of backend type while `-storage-dsn` specifies the backend data source name (e.g. the connection string). The optional `-storage-options` flag specifies options for the backend if it supports them. Currently only the `mysql` backend supports options; specifying any for the other backends is an error. If no `-storage` backend is specified then `file` is used as a default.
 
 #### file backend
 
@@ -108,7 +108,14 @@ Use the schema files from the project versions that correspond to your NanoHUB r
 > [!WARNING]
 > The mysql backend only provides storage for the NanoCMD profile subsystem, not the inventory, FileVault, or command plan subsystems. As a result the inventory, lock, FileVault enable, FileVault rotate, and command plan workflows are not available, nor are the inventory and command plan APIs. See [Workflows](#workflows) below.
 
+Options are specified as a comma-separated list of "key=value" pairs. The mysql backend supports these options:
+
+* `delete_completed_commands=1`, `delete_completed_commands=0`
+  * This option turns on or off NanoMDM's command and response deleter. It is disabled by default. When enabled (with `delete_completed_commands=1`) command responses, queued commands, and commands themselves will be deleted from the NanoMDM tables after enrollments have responded to a command (with any status other than `NotNow`). This is the same as NanoMDM's own `delete` storage option. See the [NanoMDM docs](https://github.com/micromdm/nanomdm/blob/main/docs/operations-guide.md#mysql-storage-backend).
+
 *Example:* `-storage mysql -storage-dsn nanohub:nanohub@/mydb`
+
+*Example:* `-storage mysql -storage-dsn nanohub:nanohub@/mydb -storage-options delete_completed_commands=1`
 
 #### inmem backend
 
