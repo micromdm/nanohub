@@ -3,6 +3,7 @@ package ddmadapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash"
 	"hash/fnv"
 	"testing"
@@ -41,15 +42,17 @@ func newStatusMsg(t *testing.T, data string) (*enrollment.Enrollment, *mdm.Decla
 	}
 }
 
-// recorder is a status handler that records the reports it is given.
+// recorder is a status handler that records the requests and reports it is given.
 type recorder struct {
-	reports []*ddm.StatusReport
-	err     error
+	requests []*mdm.Request
+	reports  []*ddm.StatusReport
+	err      error
 }
 
-func (r *recorder) HandleStatusReport(_ context.Context, _ string, report *ddm.StatusReport) error {
-	r.reports = append(r.reports, report)
-	return r.err
+func (rec *recorder) HandleStatusReport(r *mdm.Request, report *ddm.StatusReport) error {
+	rec.requests = append(rec.requests, r)
+	rec.reports = append(rec.reports, report)
+	return rec.err
 }
 
 // TestStatus verifies that status reports are parsed, given an ID, and
@@ -61,16 +64,16 @@ func TestStatus(t *testing.T) {
 	id := e.GetEnrollment().UDID
 
 	var storedFirst bool
-	custom := ddm.StatusHandlerFunc(func(ctx context.Context, enrollmentID string, _ *ddm.StatusReport) error {
+	custom := StatusHandlerFunc(func(r *mdm.Request, _ *ddm.StatusReport) error {
 		// the store handler should have already run
-		values, err := s.RetrieveStatusValues(ctx, []string{enrollmentID}, "")
-		storedFirst = err == nil && len(values[enrollmentID]) > 0
+		values, err := s.RetrieveStatusValues(r.Context(), []string{r.ID}, "")
+		storedFirst = err == nil && len(values[r.ID]) > 0
 		return err
 	})
 	rec := new(recorder)
 
 	a, err := New(s,
-		WithStatusHandler(storage.NewStatusStoreHandler(s, nil)),
+		WithStatusHandler(AdaptStatusHandler(storage.NewStatusStoreHandler(s, nil))),
 		WithStatusHandler(custom),
 		WithStatusHandler(rec),
 		WithStatusIDFn(func(_ *mdm.Request, _ *ddm.StatusReport) (string, error) {
@@ -156,6 +159,111 @@ func TestStatusHandlerError(t *testing.T) {
 	}
 }
 
+// TestStatusRequest verifies that handlers are given the same check-in
+// request that the adapter received.
+func TestStatusRequest(t *testing.T) {
+	s := inmem.New(func() hash.Hash { return fnv.New128() })
+	first, second := new(recorder), new(recorder)
+
+	a, err := New(s, WithStatusHandler(first), WithStatusHandler(second))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, msg := newStatusMsg(t, testStatusJSON)
+	r := e.NewMDMRequest(context.Background())
+	r.Params = map[string]string{"instance": "testInstance"}
+
+	if _, err = a.DeclarativeManagement(r, msg); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, rec := range map[string]*recorder{"first": first, "second": second} {
+		if have, want := len(rec.requests), 1; have != want {
+			t.Fatalf("%s: handled requests: have: %v, want: %v", name, have, want)
+		}
+		have := rec.requests[0]
+		if have != r {
+			t.Errorf("%s: handler was not given the check-in request", name)
+		}
+		if have, want := have.Params["instance"], "testInstance"; have != want {
+			t.Errorf("%s: instance param: have: %v, want: %v", name, have, want)
+		}
+		if have, want := have.Type, mdm.EnrollType(mdm.Device); have != want {
+			t.Errorf("%s: enrollment type: have: %v, want: %v", name, have, want)
+		}
+		if have, want := have.ID, e.GetEnrollment().UDID; have != want {
+			t.Errorf("%s: enrollment ID: have: %v, want: %v", name, have, want)
+		}
+	}
+}
+
+// TestStatusHandlerOrder verifies that handlers run in the order they
+// were added.
+func TestStatusHandlerOrder(t *testing.T) {
+	s := inmem.New(func() hash.Hash { return fnv.New128() })
+
+	var order []int
+	handler := func(i int) Option {
+		return WithStatusHandler(StatusHandlerFunc(func(*mdm.Request, *ddm.StatusReport) error {
+			order = append(order, i)
+			return nil
+		}))
+	}
+
+	a, err := New(s, handler(0), handler(1), handler(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, msg := newStatusMsg(t, testStatusJSON)
+	if _, err = a.DeclarativeManagement(e.NewMDMRequest(context.Background()), msg); err != nil {
+		t.Fatal(err)
+	}
+
+	if have, want := fmt.Sprint(order), "[0 1 2]"; have != want {
+		t.Errorf("handler order: have: %v, want: %v", have, want)
+	}
+}
+
+// TestAdaptStatusHandler verifies that KMFDDM status handlers are
+// given the request's context and enrollment ID, and the same report.
+func TestAdaptStatusHandler(t *testing.T) {
+	type ctxKey struct{}
+	errTest := errors.New("test error")
+
+	var (
+		haveCtx    context.Context
+		haveID     string
+		haveReport *ddm.StatusReport
+	)
+	h := AdaptStatusHandler(ddm.StatusHandlerFunc(func(ctx context.Context, enrollmentID string, report *ddm.StatusReport) error {
+		haveCtx, haveID, haveReport = ctx, enrollmentID, report
+		return errTest
+	}))
+
+	e, _ := newStatusMsg(t, testStatusJSON)
+	r := e.NewMDMRequest(context.WithValue(context.Background(), ctxKey{}, "testValue"))
+	report := new(ddm.StatusReport)
+
+	if err := h.HandleStatusReport(r, report); !errors.Is(err, errTest) {
+		t.Errorf("error: have: %v, want: %v", err, errTest)
+	}
+
+	if haveCtx == nil {
+		t.Fatal("nil context")
+	}
+	if have, want := haveCtx.Value(ctxKey{}), "testValue"; have != want {
+		t.Errorf("context value: have: %v, want: %v", have, want)
+	}
+	if have, want := haveID, r.ID; have != want {
+		t.Errorf("enrollment ID: have: %v, want: %v", have, want)
+	}
+	if haveReport != report {
+		t.Error("handler was not given the same report")
+	}
+}
+
 // TestStatusParseError verifies that a status report that does not
 // match the generated status structures is rejected before dispatch.
 func TestStatusParseError(t *testing.T) {
@@ -201,4 +309,13 @@ func TestNilStatusHandler(t *testing.T) {
 	if _, err := New(s, WithStatusHandler(nil)); err == nil {
 		t.Error("expected error")
 	}
+}
+
+func TestAdaptStatusHandlerNil(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("expected panic")
+		}
+	}()
+	AdaptStatusHandler(nil)
 }
