@@ -23,11 +23,37 @@ var ErrUnknownDMEndpoint = errors.New("unknown DM endpoint in check-in")
 // StatusIDFns generate IDs for status reports.
 type StatusIDFn func(*mdm.Request, *ddm.StatusReport) (string, error)
 
+// StatusHandler handles DDM status reports given the check-in request they
+// arrived on. Handlers share r and must not modify it.
+type StatusHandler interface {
+	HandleStatusReport(r *mdm.Request, report *ddm.StatusReport) error
+}
+
+// StatusHandlerFunc adapts a function to a StatusHandler.
+type StatusHandlerFunc func(r *mdm.Request, report *ddm.StatusReport) error
+
+// HandleStatusReport calls f(r, report).
+func (f StatusHandlerFunc) HandleStatusReport(r *mdm.Request, report *ddm.StatusReport) error {
+	return f(r, report)
+}
+
+// AdaptStatusHandler adapts the KMFDDM status handler h to a StatusHandler,
+// passing it r.Context() and r.ID.
+func AdaptStatusHandler(h ddm.StatusHandler) StatusHandler {
+	if h == nil {
+		panic("nil status handler")
+	}
+
+	return StatusHandlerFunc(func(r *mdm.Request, report *ddm.StatusReport) error {
+		return h.HandleStatusReport(r.Context(), r.ID, report)
+	})
+}
+
 // DMAdapter adapts KMFDDM to NanoMDM.
 type DMAdapter struct {
 	logger           log.Logger
 	declarationStore storage.EnrollmentDeclarationStorage
-	statusHandlers   []ddm.StatusHandler
+	statusHandlers   []StatusHandler
 	statusIDFn       StatusIDFn
 }
 
@@ -59,8 +85,9 @@ func WithStatusIDFn(f StatusIDFn) Option {
 // were added; the first handler to return an error stops the rest.
 // If no handlers are added status reports are not parsed.
 //
-// To store status reports use [storage.NewStatusStoreHandler].
-func WithStatusHandler(h ddm.StatusHandler) Option {
+// To store status reports wrap [storage.NewStatusStoreHandler] with
+// [AdaptStatusHandler]. Likewise for any other KMFDDM [ddm.StatusHandler].
+func WithStatusHandler(h StatusHandler) Option {
 	return func(dma *DMAdapter) error {
 		if h == nil {
 			return errors.New("nil status handler")
@@ -126,7 +153,7 @@ func (dma *DMAdapter) handleStatus(r *mdm.Request, msg *mdm.DeclarativeManagemen
 	)
 
 	for i, h := range dma.statusHandlers {
-		if err := h.HandleStatusReport(r.Context(), r.ID, status); err != nil {
+		if err := h.HandleStatusReport(r, status); err != nil {
 			logger.Info(logkeys.Message, fmt.Sprintf("handling status report %d", i), logkeys.Error, err)
 			return fmt.Errorf("handling status: %w", err)
 		}

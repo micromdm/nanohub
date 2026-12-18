@@ -21,10 +21,10 @@ type recorder struct {
 	store   *inmem.InMem
 }
 
-func (r *recorder) HandleStatusReport(ctx context.Context, enrollmentID string, report *ddm.StatusReport) error {
-	r.reports = append(r.reports, report)
-	values, err := r.store.RetrieveStatusValues(ctx, []string{enrollmentID}, "")
-	r.stored = append(r.stored, err == nil && len(values[enrollmentID]) > 0)
+func (rec *recorder) HandleStatusReport(r *mdm.Request, report *ddm.StatusReport) error {
+	rec.reports = append(rec.reports, report)
+	values, err := rec.store.RetrieveStatusValues(r.Context(), []string{r.ID}, "")
+	rec.stored = append(rec.stored, err == nil && len(values[r.ID]) > 0)
 	return err
 }
 
@@ -101,6 +101,19 @@ func TestDMStatusHandlers(t *testing.T) {
 		}
 		if have, want := storedValues(t, store, id), 0; have != want {
 			t.Errorf("stored values: have: %v, want: %v", have, want)
+		}
+	})
+
+	t.Run("custom-kmfddm", func(t *testing.T) {
+		store := inmem.New(func() hash.Hash { return fnv.New128() })
+		var handledID string
+		h := ddm.StatusHandlerFunc(func(_ context.Context, enrollmentID string, _ *ddm.StatusReport) error {
+			handledID = enrollmentID
+			return nil
+		})
+		id := sendStatus(t, ctx, store, WithDMStatusHandler(ddmadapter.AdaptStatusHandler(h)))
+		if have, want := handledID, id; have != want {
+			t.Errorf("handled enrollment ID: have: %v, want: %v", have, want)
 		}
 	})
 

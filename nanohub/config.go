@@ -9,7 +9,6 @@ import (
 	"github.com/micromdm/nanohub/cmdservice"
 	"github.com/micromdm/nanohub/ddmadapter"
 
-	"github.com/jessepeterson/kmfddm/ddm"
 	ddmstorage "github.com/jessepeterson/kmfddm/storage"
 	"github.com/jessepeterson/kmfddm/storage/shard"
 	"github.com/micromdm/nanocmd/engine"
@@ -83,7 +82,7 @@ type config struct {
 	dmDStores        []ddmstorage.EnrollmentDeclarationDataStorage
 	dmStatusStore    ddmstorage.StatusStorer
 	dmStatusIDFn     ddmadapter.StatusIDFn
-	dmStatusHandlers []ddm.StatusHandler
+	dmStatusHandlers []ddmadapter.StatusHandler
 	dmRmSets         bool
 
 	cmdStore       cmdstorage.Storage
@@ -387,7 +386,9 @@ func WithDMStatusIDFn(fn ddmadapter.StatusIDFn) Option {
 // May be specified multiple times. Handlers run in the order they are
 // added and after the store handler (see [WithDMStatusStore]), if any.
 // The first handler to return an error stops any remaining handlers.
-func WithDMStatusHandler(h ddm.StatusHandler) Option {
+// To use a KMFDDM status handler ([github.com/jessepeterson/kmfddm/ddm.StatusHandler])
+// wrap it with [ddmadapter.AdaptStatusHandler].
+func WithDMStatusHandler(h ddmadapter.StatusHandler) Option {
 	return func(c *config) error {
 		if h == nil {
 			return errors.New("nil status handler")
@@ -500,9 +501,9 @@ func (c *config) dmAdapterOpts() []ddmadapter.Option {
 
 	// the store handler (if any) runs first, then any custom handlers.
 	if c.dmStatusStore != nil {
-		opts = append(opts, ddmadapter.WithStatusHandler(
+		opts = append(opts, ddmadapter.WithStatusHandler(ddmadapter.AdaptStatusHandler(
 			ddmstorage.NewStatusStoreHandler(c.dmStatusStore, c.logger.With("service", "dm-status")),
-		))
+		)))
 	}
 	for _, h := range c.dmStatusHandlers {
 		opts = append(opts, ddmadapter.WithStatusHandler(h))
